@@ -81,6 +81,27 @@ func listOf(items ...any) map[string]any {
 	return map[string]any{"items": items, "truncated": false}
 }
 
+// The API may send a time with its own offset: the list shows the moment in UTC, so the day it
+// prints is the day it happened, not the day on the server's clock.
+func TestBackupsAreListedInUTCWhateverTheOffset(t *testing.T) {
+	t.Parallel()
+	waiting := aBackup("waiting", map[string]any{
+		"scheduled": false, "createdAt": "2027-01-01T00:15:59.950+02:00", "retryAt": "2026-12-31T23:45:00-03:00",
+		"failure": map[string]any{"reason": "storage_unreachable", "message": "The storage did not answer."},
+	})
+	h := backupServer(t, nil, map[string][]any{"GET " + base + "/backups": {listOf(waiting)}})
+	if code := h.run(backupArgs("list")...); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")[1:]
+	got := strings.Join(strings.Fields(lines[0]), " ")
+	want := "database orders-db - 2026-12-31 22:15 UTC hand - " + backup1 +
+		" waiting: The storage did not answer. Next try 2027-01-01 02:45 UTC."
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestBackupsAreListedWithWhatHappened(t *testing.T) {
 	t.Parallel()
 	good := aBackup("succeeded", map[string]any{"sizeBytes": 3 << 30})
