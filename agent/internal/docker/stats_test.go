@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"testing"
 )
 
@@ -13,7 +14,9 @@ import (
 func TestContainerStatsAsksForOneSample(t *testing.T) {
 	var gotPath string
 	var gotQuery url.Values
+	var requests atomic.Int32
 	client := fakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Method != http.MethodGet {
 			t.Errorf("method = %s, want GET", r.Method)
 		}
@@ -49,6 +52,10 @@ func TestContainerStatsAsksForOneSample(t *testing.T) {
 	}
 	if got := stats.MemoryInUse(); got != 200 {
 		t.Fatalf("MemoryInUse = %d, want 200", got)
+	}
+	// One sample means one request: a second would be a second read of the counters.
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1", got)
 	}
 }
 
@@ -104,9 +111,17 @@ func TestMemoryInUseUsesTheSmallerCacheCounter(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			stats := ContainerStats{}
-			stats.Memory.Usage = test.usage
-			stats.Memory.Stats = test.stats
+			// Through the daemon and the client, so the counters are read as Docker sends them.
+			client := fakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"memory_stats": map[string]any{"usage": test.usage, "limit": 1000, "stats": test.stats},
+				})
+			})
+
+			stats, err := client.ContainerStats(context.Background(), "abc123")
+			if err != nil {
+				t.Fatalf("ContainerStats: %v", err)
+			}
 			if got := stats.MemoryInUse(); got != test.want {
 				t.Fatalf("MemoryInUse = %d, want %d", got, test.want)
 			}
@@ -116,8 +131,10 @@ func TestMemoryInUseUsesTheSmallerCacheCounter(t *testing.T) {
 
 // A failing sample is an error, not a zero reading the report would take for an idle container.
 func TestContainerStatsReportsAFailingSample(t *testing.T) {
+	// A body the client could decode, so that only the status can cause the error.
 	client := fakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "boom", http.StatusInternalServerError)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"memory_stats":{"usage":300}}`))
 	})
 
 	stats, err := client.ContainerStats(context.Background(), "abc123")
