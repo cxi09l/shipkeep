@@ -372,6 +372,53 @@ func TestStatusSummarizesApplications(t *testing.T) {
 	}
 }
 
+func TestStatusWithAnApplicationSkipsTheDetailsOfTheOthers(t *testing.T) {
+	t.Parallel()
+	const worker = "0190f5a8-7b1c-7e2d-8f3a-0123456789a5"
+	h := newHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/applications"):
+			answer(w, http.StatusOK, map[string]any{"items": []application{
+				{ID: worker, Name: "worker"},
+				{ID: app1, Name: "web"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/deployments"), strings.HasSuffix(r.URL.Path, "/replicas"):
+			answer(w, http.StatusOK, map[string]any{"items": []deployment{}})
+		default:
+			t.Errorf("unexpected request %q", r.URL.Path)
+			answer(w, http.StatusInternalServerError, map[string]string{"code": "unexpected"})
+		}
+	})
+	if code := h.run(append([]string{"status", "--app", "web"}, targetArgs()...)...); code != 0 {
+		t.Fatalf("exit %d, want 0: %s", code, h.err.String())
+	}
+	lists, deployments, replicas := 0, 0, 0
+	for _, request := range h.requests {
+		switch {
+		case strings.HasSuffix(request, "/applications"):
+			lists++
+		case strings.Contains(request, "/applications/"+app1+"/deployments"):
+			deployments++
+		case strings.Contains(request, "/applications/"+app1+"/replicas"):
+			replicas++
+		case strings.Contains(request, "/applications/"+worker):
+			t.Errorf("a detail request for the application that was not asked for: %q", request)
+		default:
+			t.Errorf("unexpected request %q", request)
+		}
+	}
+	if lists != 1 || deployments != 1 || replicas != 1 {
+		t.Fatalf("requests = %v, want one list, one deployment list and one replica list for web", h.requests)
+	}
+	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout = %q, want a header and one row", h.out.String())
+	}
+	if fields := strings.Fields(lines[1]); len(fields) != 3 || fields[0] != "web" || fields[1] != "none" || fields[2] != "0" {
+		t.Fatalf("row = %q, want the application, no deployment and no replica", lines[1])
+	}
+}
+
 func TestStatusExplainsAnEmptyEnvironment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, func(w http.ResponseWriter, _ *http.Request) {
